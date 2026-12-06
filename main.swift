@@ -425,7 +425,8 @@ final class PromptController: NSObject {
     let projectPopup = NSPopUpButton()
     var onAnswer: ((_ record: Bool, _ with: String, _ project: String) -> Void)?
 
-    override init() {
+    /// late: the call is already running (menu › Record this call…), so the panel asks for the rest of it.
+    init(late: Bool = false) {
         panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 240),
                          styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel, .utilityWindow], backing: .buffered, defer: false)
         super.init()
@@ -434,7 +435,7 @@ final class PromptController: NSObject {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
 
-        let title = NSTextField(labelWithString: "WhatsApp call detected. Record it?")
+        let title = NSTextField(labelWithString: late ? "Record the rest of this call?" : "WhatsApp call detected. Record it?")
         title.font = .boldSystemFont(ofSize: 14)
         withField.stringValue = defaults.string(forKey: "lastWith") ?? ""
         withField.placeholderString = "Name"
@@ -444,7 +445,7 @@ final class PromptController: NSObject {
         if projectPopup.itemTitles.contains(last) { projectPopup.selectItem(withTitle: last) }
         else if projectPopup.numberOfItems == 0 || !projectPopup.itemTitles.contains(last) { projectPopup.insertItem(withTitle: last, at: 0); projectPopup.selectItem(at: 0) }
         let projRow = row("Project", projectPopup)
-        let hint = NSTextField(wrappingLabelWithString: "Say first: I'm recording this for my notes, ok?")
+        let hint = NSTextField(wrappingLabelWithString: late ? "Say first: I'm recording the rest of this call for my notes, ok?" : "Say first: I'm recording this for my notes, ok?")
         hint.font = .systemFont(ofSize: 11); hint.textColor = .secondaryLabelColor
         let rec = NSButton(title: "Record", target: self, action: #selector(record)); rec.keyEquivalent = "\r"; rec.bezelStyle = .rounded
         let no = NSButton(title: "Not this call", target: self, action: #selector(decline)); no.bezelStyle = .rounded
@@ -531,8 +532,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     var prompt: PromptController?
     let recorder = Recorder()
     var sessionDir: URL?, sessionWith = "", sessionProject = "", sessionStart = Date(), sessionProblems: [String] = []
+    var callStart = Date()   // when the call was detected; a recording started later says so in the note
     let outputMenu = NSMenu()
-    var statusLine = NSMenuItem(), stopItem = NSMenuItem(), lastItem = NSMenuItem(), loginItem = NSMenuItem()
+    var statusLine = NSMenuItem(), recordItem = NSMenuItem(), stopItem = NSMenuItem(), lastItem = NSMenuItem(), loginItem = NSMenuItem()
     var timer: Timer?
     var promptShown = Date()
     var lastSignal = ""
@@ -544,6 +546,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationDidFinishLaunching(_ n: Notification) {
         log("CallScribe started, target prefix '\(targetPrefix)'")
         statusLine = NSMenuItem(title: "Idle", action: nil, keyEquivalent: ""); statusLine.isEnabled = false
+        recordItem = NSMenuItem(title: "Record this call…", action: #selector(recordFromMenu), keyEquivalent: "")
         stopItem = NSMenuItem(title: "Stop recording", action: #selector(stopFromMenu), keyEquivalent: "")
         lastItem = NSMenuItem(title: "Open last note", action: #selector(openLast), keyEquivalent: "")
         loginItem = NSMenuItem(title: "Start at login", action: #selector(toggleLogin), keyEquivalent: "")
@@ -552,7 +555,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let menu = NSMenu()
         let outputItem = NSMenuItem(title: "Other side audio", action: nil, keyEquivalent: "")
         outputItem.submenu = outputMenu; outputMenu.delegate = self
-        for i in [statusLine, .separator(), stopItem, lastItem, outputItem, .separator(), loginItem, updateItem, checkItem, .separator()] { menu.addItem(i) }
+        for i in [statusLine, .separator(), recordItem, stopItem, lastItem, outputItem, .separator(), loginItem, updateItem, checkItem, .separator()] { menu.addItem(i) }
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(quit), keyEquivalent: "q"))
         for i in menu.items where i.action != nil { i.target = self }
         menu.delegate = self
@@ -602,8 +605,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         img?.isTemplate = !rec
         b.image = img
         statusLine.title = rec ? (warn ? "Recording \(sessionWith): a track is not coming through, repairing" : "Recording \(sessionWith) · other side: \(recorder.device)") : state == .prompting ? "Call detected, waiting for your answer"
-            : pipelinesRunning > 0 ? "Writing call note…" : "Idle"
+            : state == .declined ? "Call in progress, not recording" : pipelinesRunning > 0 ? "Writing call note…" : "Idle"
         stopItem.isEnabled = rec
+        recordItem.isEnabled = state == .declined || state == .prompting
     }
 
     // Detection, once per second
@@ -638,16 +642,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    func showPrompt() {
+    func showPrompt(late: Bool = false) {
+        if state == .idle { callStart = Date() }
         state = .prompting
-        let p = PromptController()
+        let p = PromptController(late: late)
         let pids = audioProcesses().filter { $0.bundleID.hasPrefix(targetPrefix) }.map { $0.pid }
         log("windows: \(describeWindows(pids: pids))")
         if let n = callerName(pids: pids) { log("caller name detected: '\(n)'"); p.setDetected(n) }
         promptShown = Date()
         p.onAnswer = { [weak self] rec, who, proj in
             guard let self else { return }
-            if rec { self.startRecording(with: who, project: proj) } else { log("declined by user"); self.state = .declined }
+            if rec { self.startRecording(with: who, project: proj) } else { log("declined by user (Record this call… in the menu still works)"); self.state = .declined }
         }
         prompt = p; p.show()
     }
@@ -688,8 +693,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// meta.json: who, project, start, problems (plain words, shown in the note) and the recorder's event log.
     func writeMeta(dir: URL, problems: [String], events: [String]) {
         let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime]; iso.timeZone = .current
-        let meta: [String: Any] = ["start": iso.string(from: sessionStart).replacingOccurrences(of: "Z", with: ""), "with": sessionWith,
+        var meta: [String: Any] = ["start": iso.string(from: sessionStart).replacingOccurrences(of: "Z", with: ""), "with": sessionWith,
                                    "project": sessionProject, "problems": problems, "events": events]
+        // started from the menu during a running call: the note says how much of the call is missing
+        let late = Int(sessionStart.timeIntervalSince(callStart))
+        if late >= 30 { meta["callStart"] = iso.string(from: callStart).replacingOccurrences(of: "Z", with: ""); meta["joinedLateSeconds"] = late }
         if let d = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted]) { try? d.write(to: dir.appendingPathComponent("meta.json")) }
     }
 
@@ -736,6 +744,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func alert(_ t: String, _ m: String) { let a = NSAlert(); a.messageText = t; a.informativeText = m; a.runModal() }
 
+    /// Consent still goes through the panel: the menu only reopens it for a call that is already running.
+    @objc func recordFromMenu() {
+        switch state {
+        case .prompting: log("record requested from menu, prompt shown again"); prompt?.show()
+        case .declined: log("record requested from menu during the call"); showPrompt(late: true)
+        default: log("record from menu ignored (state \(state))")
+        }
+    }
     @objc func stopFromMenu() {
         if state == .recording { stopRecording() } else { log("stop ignored: not recording (state \(state))") }
     }

@@ -16,6 +16,7 @@ A lot of my calls happen on WhatsApp, and every time I told myself "I'll write i
 
 - Notices when a WhatsApp call starts (it watches which app uses the microphone, no WhatsApp hacks).
 - Pops a small panel: who is it, which project, **Record** or **Not this call**. It never records without that click.
+- Changed your mind mid-call? Menu › **Record this call…** opens the same panel again and records the rest; the note says how many minutes into the call it started.
 - Records both sides on separate tracks: your mic, and WhatsApp's audio through a macOS process tap. Works with any speakers, headphones or audio interface; if a track stops (device switch, sleeping monitor) it repairs itself during the call, and the note lists any gap. Menu › **Other side audio** pins a device if you ever need to.
 - Transcribes on your Mac with whisper.cpp, any language, and labels who said what.
 - Writes a Markdown note: summary, decisions, to-dos for you, to-dos for them, open questions, transcript. Works great with Obsidian or any notes folder.
@@ -48,6 +49,7 @@ A lot of my calls happen on WhatsApp, and every time I told myself "I'll write i
 ## Use it
 
 1. Take a WhatsApp call. The panel appears top right. Check the name and project, say "I'm recording this for my notes, ok?", click **Record**.
+   Clicked **Not this call**, or decided later? Menu › **Record this call…** while the call runs, same panel, records from then on.
 2. Hang up. Recording stops on its own after 3 s of silence (or menu › **Stop recording**).
 3. Wait for the notification "Call note ready" and click it. Menu › **Open last note** gets you there later.
 

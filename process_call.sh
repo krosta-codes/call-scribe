@@ -98,6 +98,10 @@ DUR=${DUR:-0}; DURTXT=$(printf '%d min %02d s' $((${DUR%.*} / 60)) $((${DUR%.*} 
 START=$(jq -r '.start // empty' "$SESSION/meta.json" 2>/dev/null)
 DATE_H="${START:+${START[1,10]}}"; [[ -z "$DATE_H" ]] && DATE_H="${STEM[1,10]}"
 TIME_H="${START:+${START[12,16]}}"; [[ -z "$TIME_H" ]] && TIME_H="${STEM[12,13]}:${STEM[14,15]}"
+# recording started from the menu during a running call (meta.json joinedLateSeconds, callStart)
+LATE=$(jq -r '.joinedLateSeconds // empty' "$SESSION/meta.json" 2>/dev/null)
+CALLSTART=$(jq -r '.callStart // empty' "$SESSION/meta.json" 2>/dev/null)
+LATE_NOTE=""; [[ -n "$LATE" ]] && LATE_NOTE="Recording started about $(( (LATE + 30) / 60 )) min into the call (call began ${CALLSTART[12,16]}); the beginning is not in the transcript."
 
 # 3. summary via claude (subscription, no API key)
 SUMMARY="$SESSION/summary.md"; : >"$SUMMARY"
@@ -115,6 +119,7 @@ else
 ## Open questions
 ## Facts that change the project state
 Use bullet lists in all sections except Summary. Write '- none' if a section is empty. Rules: never use em dashes or en dashes (U+2014, U+2013); use a comma, a colon or a new sentence instead. Do not invent anything that is not in the transcript."
+  [[ -n "$LATE_NOTE" ]] && PROMPT+=" The recording starts in the middle of the call, so the transcript misses its beginning; do not guess what was said before."
   ( cd "$(mktemp -d)" && TO 300 claude -p --model "$CLAUDE_MODEL" --no-session-persistence "$PROMPT" <"$TRANSCRIPT" ) >"$SUMMARY" 2>>"$LOG" \
     || { ERRORS+=("claude summary failed or timed out (exit $?)"); }
   [[ -s "$SUMMARY" ]] || ERRORS+=("claude returned no summary")
@@ -129,6 +134,7 @@ fi
   echo "- Participants: $ME, $WITH"
   echo "- Project: $PROJECT"
   echo "- Audio: ${SESSION/#$HOME/~}"
+  [[ -n "$LATE_NOTE" ]] && { echo; echo "> $LATE_NOTE"; }
   if (( ${#ERRORS} )); then echo; for e in "${ERRORS[@]}"; do echo "> ERROR: $e (see $SESSION/process.log; re-run: process_call.sh)"; done; fi
   # recording problems from the app (other side not recorded, gaps): shown so a half transcript is never mistaken for the call
   PROBS=$(jq -r '.problems // [] | .[]' "$SESSION/meta.json" 2>/dev/null)
