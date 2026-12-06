@@ -34,3 +34,7 @@ swiftc -O -swift-version 5 -target arm64-apple-macos14.2 main.swift -o "$(mktemp
 ```
 
 Manual: `~/Projects/apps/call-scribe/build.sh`, then `CallScribe --who` and `--list` (README, Debug commands).
+
+## Ship
+
+Every version bump ends with commit, push and `gh release create v$(cat VERSION)`: the in-app update check only sees GitHub releases, never plain commits.
