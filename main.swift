@@ -495,7 +495,8 @@ final class PromptController: NSObject {
         let projRow = row("Project", projectPopup)
         let hint = NSTextField(wrappingLabelWithString: late ? "Say first: I'm recording the rest of this call for my notes, ok?" : "Say first: I'm recording this for my notes, ok?")
         hint.font = .systemFont(ofSize: 11); hint.textColor = .secondaryLabelColor
-        let rec = NSButton(title: "Record", target: self, action: #selector(record)); rec.keyEquivalent = "\r"; rec.bezelStyle = .rounded
+        let rec = NSButton(title: "Record", target: self, action: #selector(record)); rec.bezelStyle = .rounded
+        rec.bezelColor = .controlAccentColor   // no Return shortcut: the panel takes the keyboard, a stray Return must not record
         let no = NSButton(title: "Not this call", target: self, action: #selector(decline)); no.bezelStyle = .rounded
         let buttons = NSStackView(views: [no, rec]); buttons.spacing = 8
         let stack = NSStackView(views: [title, withRow, projRow, hint, buttons])

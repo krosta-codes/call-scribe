@@ -17,7 +17,7 @@ Class: personal · Mac · AI: yes · rung 2
 ## Traps
 
 - `build.sh` writes to `~/Applications` and kills the running app: it ends a recording in progress. Never run it during a call.
-- The app never records without the click on **Record**: keep that gate, recording without consent is illegal (StGB 201).
+- The app never records without the click on **Record**: keep that gate, recording without consent is illegal (StGB 201). Record has no Return shortcut on purpose: the panel takes the keyboard.
 - Signing: a certificate named `... Local Code Signing` keeps the TCC grants across rebuilds; ad-hoc signing makes macOS ask again.
 - Scripts are zsh (`#!/bin/zsh`): `bash -n` reports false syntax errors.
 - Group calls show as "Group voice call", so the name falls back to the last contact (README, Known quirks).
