@@ -177,6 +177,60 @@ func contactFolder(_ s: String) -> String {
     return t.isEmpty ? "Unknown" : t
 }
 
+// MARK: - What to say (pure functions: no state, no system calls)
+
+struct TrackStats { let frames: Int64; let rate: Double; let heard: Bool; let padded: Double }
+/// What went wrong on the two tracks, in plain words. nil = the track never started. secs = length of the recording.
+func trackIssues(them: TrackStats?, mic: TrackStats?, secs: Double, device: String) -> [String] {
+    var issues: [String] = []
+    func tail(_ t: TrackStats) -> Double { secs - Double(t.frames) / max(t.rate, 1) }
+    if let t = them {
+        if t.frames == 0 { issues.append("Other side NOT recorded: no audio arrived from WhatsApp (output '\(device)')") }
+        else {
+            if !t.heard { issues.append("Other side silent the whole call (output '\(device)'): wrong output chosen, or they were muted") }
+            if tail(t) > 10 { issues.append(String(format: "Other side stopped early: nothing arrived for the last %.0f s", tail(t))) }
+            if t.padded > 2 { issues.append(String(format: "Other side had gaps, %.0f s of %.0f s filled with silence", t.padded, secs)) }
+        }
+    } else { issues.append("Other side NOT recorded: tap never started") }
+    if let m = mic {
+        if m.frames == 0 { issues.append("Your mic NOT recorded") }
+        else {
+            if !m.heard { issues.append("Your mic silent the whole call: muted, or the wrong input chosen") }
+            if tail(m) > 10 { issues.append(String(format: "Your mic stopped early: nothing arrived for the last %.0f s", tail(m))) }
+            if m.padded > 2 { issues.append(String(format: "Your mic had gaps, %.0f s of %.0f s filled with silence", m.padded, secs)) }
+        }
+    } else { issues.append("Your mic NOT recorded: mic never started") }
+    return issues
+}
+
+/// The notification after processing, from the note as read back from disk (nil = no note could be read).
+func noteReport(_ note: String?, file: String, audioDir: String) -> (title: String, body: String) {
+    guard let note else { return ("CallScribe: processing failed", "No note was written. Audio is kept in \(audioDir)") }
+    var problems: [String] = [], errors: [String] = [], inProblems = false
+    for line in note.components(separatedBy: "\n") {
+        if line.hasPrefix("## ") { break }   // header only: summary and transcript follow
+        if line.hasPrefix("> ERROR: ") { errors.append(line.dropFirst(9).components(separatedBy: " (see ")[0]) }
+        if inProblems, line.hasPrefix("> - ") { problems.append(String(line.dropFirst(4))) }
+        if line == "> **Recording problems:**" { inProblems = true }
+    }
+    let all = problems + errors
+    guard let first = all.first else { return ("Call note ready", file) }
+    return ("Call note has problems", first + (all.count > 1 ? " (+\(all.count - 1) more in the note)" : ""))
+}
+
+/// The question before Quit would cut something off. nil = nothing runs, quit at once.
+func quitQuestion(recordingWith who: String?, seconds: Int, writing: Int, audioDir: String) -> (title: String, text: String, button: String)? {
+    let notes = writing == 1 ? "1 call note" : "\(writing) call notes"
+    let unfinished = "\(notes) still being written may not be finished, and no notification follows."
+    if let who {
+        var text = String(format: "%d min %02d s recorded so far. The audio stays in %@, but no call note is written and the rest of the call is not recorded.", seconds / 60, seconds % 60, audioDir)
+        if writing > 0 { text += " " + unfinished }
+        return ("Stop recording \(who) and quit?", text, "Stop recording and quit")
+    }
+    guard writing > 0 else { return nil }
+    return ("Quit while \(notes) \(writing == 1 ? "is" : "are") being written?", unfinished + " The audio stays on disk.", "Quit without waiting for \(notes)")
+}
+
 // MARK: - Recorder (mic + process tap)
 
 /// One audio track on disk. The file keeps the format of the first source; a later source (after a device switch or a
@@ -263,6 +317,7 @@ final class Recorder {
     /// Starts both tracks. Returns a list of problems (empty = fully ok).
     func start(dir: URL, processObjects: [AudioObjectID]) -> [String] {
         self.dir = dir; start = Date(); objs = processObjects; events = []; candidate = 0
+        device = ""; degraded = false   // nothing carried over from the last call
         var problems: [String] = []
         if let p = startMic() { problems.append(p) }
         if let p = startTap() { problems.append(p) }
@@ -400,16 +455,9 @@ final class Recorder {
         engine.inputNode.removeTap(onBus: 0); engine.stop()
         stopTap()
         let secs = Date().timeIntervalSince(start)
-        var issues: [String] = []
-        if let t = them {
-            if t.frames == 0 { issues.append("Other side NOT recorded: no audio arrived from WhatsApp (output '\(device)')") }
-            else if t.lastSound == nil { issues.append("Other side silent the whole call (output '\(device)'): wrong output chosen, or they were muted") }
-            if t.padded > 2 { issues.append(String(format: "Other side had gaps, %.0f s of %.0f s filled with silence", t.padded, secs)) }
-        } else { issues.append("Other side NOT recorded: tap never started") }
-        if let m = mic {
-            if m.frames == 0 { issues.append("Your mic NOT recorded") }
-            else if m.padded > 2 { issues.append(String(format: "Your mic had gaps, %.0f s of %.0f s filled with silence", m.padded, secs)) }
-        } else { issues.append("Your mic NOT recorded: mic never started") }
+        let stats = { (w: TrackWriter) in TrackStats(frames: w.frames, rate: w.fmt.sampleRate,
+                                                      heard: w.lastSound != nil || w.fmt.commonFormat != .pcmFormatFloat32, padded: w.padded) }
+        let issues = trackIssues(them: them.map(stats), mic: mic.map(stats), secs: secs, device: device)
         mic = nil; them = nil   // closes files
         return issues
     }
@@ -604,8 +652,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             .withSymbolConfiguration(rec ? cfg.applying(.init(paletteColors: [warn ? .systemOrange : .systemRed])) : cfg)
         img?.isTemplate = !rec
         b.image = img
-        statusLine.title = rec ? (warn ? "Recording \(sessionWith): a track is not coming through, repairing" : "Recording \(sessionWith) · other side: \(recorder.device)") : state == .prompting ? "Call detected, waiting for your answer"
-            : state == .declined ? "Call in progress, not recording" : pipelinesRunning > 0 ? "Writing call note…" : "Idle"
+        statusLine.title = rec ? (warn ? "Recording \(sessionWith): a track is not coming through, repairing" : "Recording \(sessionWith) · other side: \(recorder.device.isEmpty ? "not connected" : recorder.device)") : state == .prompting ? "Call detected, waiting for your answer"
+            : state == .declined ? "Call in progress, not recording" : pipelinesRunning > 0 ? "Writing \(pipelinesRunning == 1 ? "call note" : "\(pipelinesRunning) call notes")… takes minutes, cannot be stopped" : "Idle"
         stopItem.isEnabled = rec
         recordItem.isEnabled = state == .declined || state == .prompting
     }
@@ -671,7 +719,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let problems = recorder.start(dir: dir, processObjects: objs)
         sessionProblems = problems
         for p in problems { log("PROBLEM: \(p)") }
-        if problems.count >= 2 { alert("Recording failed", problems.joined(separator: "\n")); recorder.stop(); state = .declined; return }
+        if problems.count >= 2 { alert("Recording failed", "Nothing is being recorded.\n" + problems.joined(separator: "\n")); recorder.stop(); state = .declined; return }
         if !problems.isEmpty { notify("CallScribe: partial recording", problems.joined(separator: "; "), path: nil) }
         let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime]; iso.timeZone = .current
         writeMeta(dir: dir, problems: problems, events: recorder.events)
@@ -716,11 +764,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             DispatchQueue.main.async {
                 self?.pipelinesRunning -= 1
                 log("pipeline finished, note: \(note ?? "none")")
-                if let note { defaults.set(note, forKey: "lastNotePath"); self?.notify("Call note ready", URL(fileURLWithPath: note).lastPathComponent, path: note) }
-                else { self?.notify("CallScribe: processing failed", "Audio is kept in \(dir.path)", path: nil) }
+                let text = note.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }
+                if text != nil { defaults.set(note, forKey: "lastNotePath") }
+                let r = noteReport(text, file: URL(fileURLWithPath: note ?? "").lastPathComponent, audioDir: dir.path)
+                self?.notify(r.title, r.body, path: text != nil ? note : nil)
             }
         }
-        do { try task.run(); log("pipeline started: \(script)") } catch { pipelinesRunning -= 1; log("pipeline launch failed: \(error)") }
+        do { try task.run(); log("pipeline started: \(script)") } catch {
+            pipelinesRunning -= 1; log("pipeline launch failed: \(error)")
+            let r = noteReport(nil, file: "", audioDir: dir.path); notify(r.title, r.body, path: nil)
+        }
     }
 
     func notify(_ title: String, _ body: String, path: String?) {
@@ -757,13 +810,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
     @objc func openLast() {
         if let p = defaults.string(forKey: "lastNotePath"), FileManager.default.fileExists(atPath: p) { NSWorkspace.shared.open(URL(fileURLWithPath: p)) }
+        else if let p = defaults.string(forKey: "lastNotePath") { alert("Last note not available", "It was moved or deleted, or its folder cannot be read right now:\n\(p)") }
         else { alert("No note yet", "No call note has been written yet.") }
     }
     @objc func toggleLogin() {
         do { if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() } }
         catch { alert("Start at login failed", error.localizedDescription) }
+        if SMAppService.mainApp.status == .requiresApproval { alert("Start at login needs your OK", "Not on yet. Allow CallScribe in System Settings > General > Login Items.") }
     }
-    @objc func quit() { if state == .recording { recorder.stop() }; NSApp.terminate(nil) }
+    @objc func quit() {
+        let dir = ((sessionDir?.path ?? archiveRoot) as NSString).abbreviatingWithTildeInPath
+        if let q = quitQuestion(recordingWith: state == .recording ? sessionWith : nil, seconds: Int(Date().timeIntervalSince(sessionStart)),
+                                writing: pipelinesRunning, audioDir: dir) {
+            let a = NSAlert(); a.messageText = q.title; a.informativeText = q.text
+            a.addButton(withTitle: q.button); a.addButton(withTitle: "Cancel")
+            NSApp.activate(ignoringOtherApps: true)
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+        }
+        // read the state again: it can have changed while the question was open
+        if state == .recording, let d = sessionDir {
+            let issues = recorder.stop()
+            writeMeta(dir: d, problems: sessionProblems + issues + ["Recording ended early: CallScribe was quit"], events: recorder.events)
+        }
+        NSApp.terminate(nil)
+    }
 }
 
 extension AppDelegate: NSMenuDelegate {
@@ -780,7 +850,12 @@ extension AppDelegate: NSMenuDelegate {
         auto.target = self; auto.representedObject = nil; auto.state = current == nil ? .on : .off
         outputMenu.addItem(auto); outputMenu.addItem(.separator())
         let def = defaultOutput()?.uid
-        for d in outputDevices() {
+        let devices = outputDevices()
+        if devices.isEmpty {
+            let none = NSMenuItem(title: "Output devices not available", action: nil, keyEquivalent: ""); none.isEnabled = false
+            outputMenu.addItem(none)
+        }
+        for d in devices {
             let i = NSMenuItem(title: d.name + (d.uid == def ? "  (default output)" : ""), action: #selector(pickOutput(_:)), keyEquivalent: "")
             i.target = self; i.representedObject = d.uid; i.state = d.uid == current ? .on : .off
             outputMenu.addItem(i)
@@ -871,10 +946,11 @@ extension AppDelegate {
             NSWorkspace.shared.open(URL(string: rel.url)!); return
         }
         let a = NSAlert(); a.messageText = "Update to \(rel.tag)?"
-        a.informativeText = "Pulls the new version into \(src), rebuilds and restarts CallScribe (takes about a minute)."
-        a.addButton(withTitle: "Update"); a.addButton(withTitle: "Release notes"); a.addButton(withTitle: "Cancel")
+        a.informativeText = "Pulls the new version into \(src), rebuilds and restarts CallScribe (takes about a minute, cannot be stopped). Notes and audio stay."
+        a.addButton(withTitle: "Update to \(rel.tag)"); a.addButton(withTitle: "Release notes"); a.addButton(withTitle: "Cancel")
         switch a.runModal() {
         case .alertFirstButtonReturn:
+            if state == .recording || pipelinesRunning > 0 { return alert("Not now", "A call is being recorded or processed. Update once it's done.") }
             let logPath = "\(home)/Library/Logs/CallScribe-update.log"
             if !FileManager.default.fileExists(atPath: logPath) { FileManager.default.createFile(atPath: logPath, contents: nil) }
             let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/zsh"); p.arguments = ["\(src)/update.sh"]

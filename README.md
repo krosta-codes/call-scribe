@@ -51,7 +51,10 @@ A lot of my calls happen on WhatsApp, and every time I told myself "I'll write i
 1. Take a WhatsApp call. The panel appears top right. Check the name and project, say "I'm recording this for my notes, ok?", click **Record**.
    Clicked **Not this call**, or decided later? Menu › **Record this call…** while the call runs, same panel, records from then on.
 2. Hang up. Recording stops on its own after 3 s of silence (or menu › **Stop recording**).
-3. Wait for the notification "Call note ready" and click it. Menu › **Open last note** gets you there later.
+3. Wait for the notification "Call note ready" and click it. It reads "Call note has problems" when a track is missing or the transcript or summary failed. Menu › **Open last note** gets you there later.
+   Writing the note starts on its own, takes minutes and has no Stop button: it runs locally and the audio is kept either way.
+
+Quit (menu) asks first while a call records or a note is being written. Notification and Accessibility permission are asked at launch, not later, so no system dialog covers the Record panel during a call.
 
 Where things land:
 

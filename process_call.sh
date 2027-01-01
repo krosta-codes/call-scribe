@@ -94,7 +94,12 @@ for ms, name, t in rows:
     print(f"[{s//60:02d}:{s%60:02d}] {name}: {t}")
 PY
 DUR=$(for f in "$SESSION/me.wav" "$SESSION/them.wav"; do [[ -f $f ]] && ffprobe -v error -show_entries format=duration -of csv=p=0 "$f"; done | sort -n | tail -1)
-DUR=${DUR:-0}; DURTXT=$(printf '%d min %02d s' $((${DUR%.*} / 60)) $((${DUR%.*} % 60)))
+if [[ "$DUR" == <->(|.<->) ]]; then DURTXT=$(printf '%d min %02d s' $((${DUR%.*} / 60)) $((${DUR%.*} % 60)))
+else DURTXT="not available"; fi
+# meta.json carries the recording problems: say so when it cannot be read, instead of showing none
+if [[ -f "$SESSION/meta.json" ]] && ! jq -e . "$SESSION/meta.json" >/dev/null 2>&1; then
+  ERRORS+=("recording problems not available: meta.json could not be read (jq)")
+fi
 START=$(jq -r '.start // empty' "$SESSION/meta.json" 2>/dev/null)
 DATE_H="${START:+${START[1,10]}}"; [[ -z "$DATE_H" ]] && DATE_H="${STEM[1,10]}"
 TIME_H="${START:+${START[12,16]}}"; [[ -z "$TIME_H" ]] && TIME_H="${STEM[12,13]}:${STEM[14,15]}"
@@ -154,7 +159,7 @@ s = re.sub(r"(?<=\d)–(?=\d)", "-", s)
 s = re.sub(r"\s*[—–]\s*", ", ", s)
 open(p, "w", encoding="utf-8").write(s)
 PY
-mv "$NOTE.tmp" "$NOTE"
+mv "$NOTE.tmp" "$NOTE" || { echo "note could not be written: $NOTE"; exit 1; }
 
 # 4b. shrink the audio (raw CAF is ~30 MB/min): AAC 64 kbit mono, ~0.5 MB/min. Only after a clean run, and the
 #     raw files are deleted only when the AAC copy has the same duration (+-1 s).
